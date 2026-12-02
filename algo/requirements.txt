@@ -1,0 +1,3 @@
+# Versions exercised by the audit regression run on 2026-11-05.
+numpy==2.5.4
+Pillow==13.0.0

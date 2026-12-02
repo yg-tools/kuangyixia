@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>KYX · 贴图</title>
+<style>
+  *{box-sizing:border-box} html,body{margin:0;height:100%;overflow:hidden;background:transparent}
+  #wrap{position:relative;width:100%;height:100%;display:grid;place-items:center;cursor:move}
+  #img{max-width:100%;max-height:100%;object-fit:contain;display:block;opacity:var(--pin-opacity, 1);outline:1px solid rgba(15,23,42,.22);box-shadow:0 8px 32px rgba(10,15,24,.45);pointer-events:none;transition:opacity .08s linear}
+  #bar{position:fixed;top:6px;right:6px;display:flex;gap:4px;opacity:0;transition:opacity .15s;z-index:3}
+  #wrap:hover #bar{opacity:1}
+  button{display:grid;place-items:center;width:28px;height:28px;padding:0;border-radius:6px;cursor:pointer;
+    background:rgba(20,26,36,.88);color:#e8edf6;border:1px solid rgba(255,255,255,.16);transition:background-color .12s ease}
+  button:hover{background:#2494ff}
+  button:focus-visible{outline:2px solid #2494ff;outline-offset:1px}
+  /* 与 src/overlay/ToolIcon.tsx 同一套路径与线宽 */
+  svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+  #hint{position:fixed;bottom:5px;left:8px;right:8px;font-size:11px;color:#ffffffaa;text-shadow:0 1px 3px rgba(0,0,0,.65);opacity:0;transition:opacity .15s;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+  #wrap:hover #hint{opacity:1}
+  #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);padding:4px 10px;border-radius:6px;
+    background:rgba(20,26,36,.92);color:#f4f7fb;border:1px solid rgba(255,255,255,.16);box-shadow:0 4px 12px rgba(10,15,24,.35);
+    font:12px/18px "Segoe UI","Microsoft YaHei",system-ui,sans-serif;white-space:nowrap;pointer-events:none;
+    opacity:0;transition:opacity .15s;z-index:4}
+  #toast.show{opacity:1}
+  @media (max-width:167px){#zoomOut,#zoomIn{display:none}}
+  @media (max-width:135px){#ocrBtn{display:none}}
+  @media (max-width:209px){#hint{display:none}}
+</style>
+</head>
+<body>
+<div id="wrap" title="拖动移动 · 滚轮缩放 · Ctrl+滚轮透明度 · 右键菜单 · 双击/Esc 关闭">
+  <img id="img" alt="贴图" />
+  <div id="bar">
+    <button id="zoomOut" title="缩小" aria-label="缩小"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4M8 11h6"/></svg></button>
+    <button id="zoomIn" title="放大" aria-label="放大"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4M8 11h6M11 8v6"/></svg></button>
+    <button id="ocrBtn" title="识别文字" aria-label="识别文字"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 9h8M12 9v7"/></svg></button>
+    <button id="moreBtn" title="更多操作（右键）" aria-label="更多操作"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg></button>
+    <button id="close" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+  </div>
+  <div id="hint">拖动移动 · 滚轮缩放 · Ctrl+滚轮透明度 · 右键菜单 · 双击/Esc 关闭</div>
+  <div id="toast" role="status" aria-live="polite"></div>
+</div>
+<script>
+let zoom = 1;
+let alpha = 1;
+let loadVersion = 0;
+let natW = 0, natH = 0;
+let toastTimer = 0;
+let alphaSyncTimer = 0;
+const img = document.getElementById('img');
+const wrap = document.getElementById('wrap');
+const toastEl = document.getElementById('toast');
+
+function showToast(msg) {
+  if (!msg) return;
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1600);
+}
+
+function applyAlpha(val, quiet) {
+  alpha = Math.max(0.15, Math.min(1, Math.round(val * 100) / 100));
+  document.documentElement.style.setProperty('--pin-opacity', String(alpha));
+  if (!quiet) showToast(`透明度 ${Math.round(alpha * 100)}%`);
+}
+
+function syncPhysicalSize() {
+  if (natW > 0 && natH > 0) {
+    const dpr = window.devicePixelRatio || 1;
+    img.style.width = `${natW / dpr}px`;
+    img.style.height = `${natH / dpr}px`;
+  }
+}
+
+function rgbBase64ToDataUrl(b64, w, h) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  const id = g.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    id.data[i * 4]     = bytes[i * 3];
+    id.data[i * 4 + 1] = bytes[i * 3 + 1];
+    id.data[i * 4 + 2] = bytes[i * 3 + 2];
+    id.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(id, 0, 0);
+  return c.toDataURL('image/png');
+}
+
+async function load() {
+  const version = ++loadVersion;
+  try {
+    const { invoke } = window.__TAURI__.core;
+    const r = await invoke('cmd_pin_get');
+    if (version === loadVersion && r.ok && r.data) {
+      natW = r.data.w; natH = r.data.h;
+      syncPhysicalSize();
+      zoom = 1; applyZoom();
+      applyAlpha(typeof r.data.opacity === 'number' ? r.data.opacity : 1, true);
+      img.src = rgbBase64ToDataUrl(r.data.rgb_base64, r.data.w, r.data.h);
+    }
+  } catch (e) { document.title = '贴图读取失败: ' + e; }
+}
+function applyZoom() { img.style.transform = `scale(${zoom})`; }
+
+const { invoke } = window.__TAURI__.core;
+const callPin = (cmd, args) => invoke(cmd, args).catch(e => showToast('操作失败：' + e));
+
+document.getElementById('zoomIn').onclick = () => { zoom = Math.min(zoom + 0.15, 4); applyZoom(); };
+document.getElementById('zoomOut').onclick = () => { zoom = Math.max(zoom - 0.15, 0.2); applyZoom(); };
+document.getElementById('ocrBtn').onclick = () => { showToast('正在识别…'); void callPin('cmd_pin_ocr'); };
+document.getElementById('moreBtn').onclick = () => { void callPin('cmd_pin_menu'); };
+const closePin = () => window.__TAURI__.window.getCurrentWindow().close().catch(e => { document.title = '关闭失败: ' + e; });
+document.getElementById('close').onclick = closePin;
+
+wrap.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (e.ctrlKey || e.metaKey) {
+    applyAlpha(alpha + (e.deltaY > 0 ? -0.1 : 0.1), false);
+    clearTimeout(alphaSyncTimer);
+    alphaSyncTimer = setTimeout(() => { void callPin('cmd_pin_set_opacity', { opacity: alpha }); }, 60);
+    return;
+  }
+  zoom = Math.max(0.2, Math.min(4, zoom + (e.deltaY > 0 ? -0.1 : 0.1)));
+  applyZoom();
+}, { passive: false });
+
+wrap.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  void callPin('cmd_pin_menu');
+});
+wrap.addEventListener('dblclick', closePin);
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { closePin(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); void callPin('cmd_pin_copy'); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void callPin('cmd_pin_save'); return; }
+  if (e.key === '0' && !e.ctrlKey && !e.metaKey) { zoom = 1; applyZoom(); }
+});
+window.addEventListener('resize', syncPhysicalSize);
+
+// 拖动窗口：左键移动超过 4px 再进入系统拖动，保留原地双击关闭能力
+let dragCandidate = null;
+wrap.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || e.target.closest('button')) return;
+  dragCandidate = { id: e.pointerId, x: e.clientX, y: e.clientY };
+});
+wrap.addEventListener('pointermove', e => {
+  if (!dragCandidate || e.pointerId !== dragCandidate.id) return;
+  if (Math.hypot(e.clientX - dragCandidate.x, e.clientY - dragCandidate.y) >= 4) {
+    dragCandidate = null;
+    window.__TAURI__.window.getCurrentWindow().startDragging().catch(() => {});
+  }
+});
+wrap.addEventListener('pointerup', () => { dragCandidate = null; });
+wrap.addEventListener('pointercancel', () => { dragCandidate = null; });
+
+Promise.all([
+  window.__TAURI__.event.listen('kxy://pin-update', load),
+  window.__TAURI__.event.listen('kxy://pin-alpha', ev => {
+    if (typeof ev.payload === 'number') applyAlpha(ev.payload, true);
+  }),
+  window.__TAURI__.event.listen('kxy://pin-notice', ev => {
+    if (typeof ev.payload === 'string') showToast(ev.payload);
+  }),
+]).then(() => load()).catch(e => { document.title = '贴图监听失败: ' + e; });
+</script>
+</body>
+</html>

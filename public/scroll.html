@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>KYX · 长截图</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { display: flex; align-items: center; gap: 3px; padding: 5px 6px; background: #fcfcfd; color: #2e3847; font: 12px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; user-select: none; border: 1px solid #cfd7e3; border-radius: 8px; }
+#drag { display: grid; place-items: center; width: 12px; flex-shrink: 0; color: #9aa5b4; cursor: move; }
+#drag svg { width: 12px; height: 18px; fill: currentColor; stroke: none; }
+#progress { flex: 1; min-width: 76px; padding: 0 4px; color: #647084; font-size: 11px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#progress.warning { color: #a55717; }
+button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 4px; height: 28px; font: inherit; cursor: pointer; border: 0; border-radius: 6px; color: #364152; background: transparent; padding: 4px 8px; transition: background-color 0.12s ease, color 0.12s ease; }
+button:hover { background: #e9edf3; }
+button:focus-visible { outline: 2px solid #2494ff; outline-offset: 1px; }
+button[aria-pressed="true"] { background: #eaf3ff; color: #0964b9; }
+button:disabled { opacity: .55; cursor: wait; }
+.separator { height: 18px; width: 1px; background: #dce1e8; margin: 0 3px; flex-shrink: 0; }
+#cancel { width: 28px; padding: 4px; color: #b84b4b; }
+#finish { color: #148254; font-weight: 600; }
+#finish:hover { background: #e3f4e9; }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 556px) { .lbl { display: none; } button { padding: 4px 6px; } }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
+</head>
+<body role="toolbar" aria-label="长截图操作">
+<span id="drag" title="拖动工具条" aria-hidden="true"><svg viewBox="6 3 12 18"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg></span>
+<span id="progress" role="status">正在准备…</span>
+<button id="manual" type="button" aria-pressed="false" aria-label="手动滚动" title="自己滚动。正在自动滚时，点这里停住">手动</button>
+<button id="auto" type="button" aria-pressed="false" aria-label="自动滚动" title="程序替你向下滚">自动</button>
+<button id="preview" type="button" aria-expanded="true" title="展开或收起已截预览">预览</button>
+<span class="separator"></span>
+<button id="ocr" type="button" aria-label="识别文字" title="识别已经截到的文字。长截图继续留着，还可以复制或保存"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" /><path d="M8 9.5h8M8 14.5h5" /></svg><span class="lbl">识别</span></button>
+<button id="annotate" type="button" aria-label="标注长截图" title="结束滚动并在长图上画框、打码后再复制"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg><span class="lbl">标注</span></button>
+<button id="cancel" type="button" aria-label="取消长截图" title="取消 (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+<button id="save" type="button" aria-label="保存长截图" title="保存长截图到设置里的文件夹"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9l5 5v9a2 2 0 0 1-2 2Z" /><path d="M16 20v-6H8v6M8 4v4h6" /></svg><span class="lbl">保存</span></button>
+<button id="finish" type="button" aria-label="复制长截图" title="复制长截图到剪贴板，成功后收起"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 5 5L20 6" /></svg>复制</button>
+<span id="hint" class="sr-only" role="status"></span>
+<script>
+const { invoke } = window.__TAURI__.core;
+let requestId;
+let busy = false;
+const buttons = [...document.querySelectorAll('button')];
+const hint = document.getElementById('hint');
+async function refresh() {
+  if (busy) return;
+  try {
+    const r = await invoke('cmd_capture_scroll_status');
+    if (!r.ok || !r.data) throw new Error(r.err || '读取进度失败');
+    const s = r.data;
+    requestId = s.request_id;
+    const progress = document.getElementById('progress');
+    const saving = s.hint.startsWith('正在保存');
+    const annotating = s.hint.startsWith('正在进入标注');
+    progress.textContent = s.stopping
+      ? (saving ? '正在保存…' : annotating ? '进入标注…' : '正在复制…')
+      : s.ocr_running ? '正在识别…'
+      : s.hint.startsWith('已识别') ? s.hint
+      : s.hint.startsWith('未识别') ? '未识别到文字'
+      : s.hint.startsWith('识别失败') ? '识别失败，请重试'
+      : s.hint.includes('复制失败') ? '复制失败，请重试'
+      : s.hint.includes('保存失败') ? '保存失败，请重试'
+      : s.hint.includes('没接上') ? '没接上，请回滚'
+      : s.hint.includes('鼠标移回') ? '移回选区继续'
+      : `${s.frames} 帧 · ${s.height} px`;
+    progress.classList.toggle('warning', !!s.hint && !s.stopping && !s.ocr_running && !s.hint.startsWith('已识别'));
+    for (const mode of ['manual', 'auto']) document.getElementById(mode).setAttribute('aria-pressed', String(s.mode === mode));
+    document.getElementById('preview').setAttribute('aria-expanded', String(s.preview_visible));
+    hint.textContent = s.stopping
+      ? (saving ? '正在保存长截图…' : annotating ? '正在收下最后一屏并进入标注…' : '正在收下最后一屏并复制到剪贴板…')
+      : s.hint || (s.mode === 'manual' ? '自己慢慢向下滚，点复制或保存' : '自动滚动中，点「手动」可停住');
+    progress.title = `${s.frames} 帧 · ${s.height} px · ${hint.textContent}`;
+    buttons.forEach(b => b.disabled = s.stopping);
+    document.getElementById('ocr').disabled = s.stopping || s.ocr_running;
+  } catch (e) { hint.textContent = String(e); }
+}
+async function act(action) {
+  if (busy || requestId === undefined) return;
+  busy = true;
+  buttons.forEach(b => b.disabled = true);
+  try {
+    const r = await invoke('cmd_capture_scroll_control', { requestId, action });
+    if (!r.ok) throw new Error(r.err || '操作失败');
+  } catch (e) { hint.textContent = String(e); }
+  finally { busy = false; await refresh(); }
+}
+for (const action of ['manual', 'auto', 'preview', 'ocr', 'annotate', 'save', 'finish', 'cancel']) document.getElementById(action).onclick = () => void act(action);
+document.getElementById('drag').onpointerdown = e => {
+  if (e.button === 0) void window.__TAURI__.window.getCurrentWindow().startDragging();
+};
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { e.preventDefault(); void act('cancel'); }
+});
+void refresh();
+const timer = setInterval(() => void refresh(), 200);
+window.addEventListener('pagehide', () => clearInterval(timer));
+</script>
+</body>
+</html>

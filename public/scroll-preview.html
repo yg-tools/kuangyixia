@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KYX · 已截预览</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden}
+body{display:flex;flex-direction:column;background:#fcfcfd;color:#2e3847;font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;border:1px solid #cfd7e3;border-radius:8px;user-select:none}
+header{display:flex;align-items:center;gap:6px;min-height:36px;padding:4px 8px;border-bottom:1px solid #e5eaf0}
+#drag{display:flex;align-items:center;gap:6px;flex:1;cursor:move}strong{font-size:12px;font-weight:600}.dot{width:6px;height:6px;border-radius:50%;background:#148254}
+button{font:inherit;color:inherit;background:transparent;border:0;border-radius:6px;cursor:pointer;padding:4px 8px;height:28px;white-space:nowrap;transition:background-color .12s ease}
+button:hover{background:#e9edf3}button:focus-visible,input:focus-visible{outline:2px solid #2494ff;outline-offset:1px}button:disabled{opacity:.4;cursor:default}
+#hide{display:grid;place-items:center;width:28px;padding:0;color:#778195}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+#status{padding:7px 10px;background:#edf7f1;color:#187047;border-bottom:1px solid #d8e9df;font-size:12px;min-height:33px}
+#status.warning{background:#fff3e5;color:#a55717;border-color:#efd5b5}
+.actions{display:flex;align-items:center;gap:4px;padding:4px 6px;border-bottom:1px solid #e5eaf0}
+label{display:flex;align-items:center;gap:3px;margin-left:auto;font-size:11px;white-space:nowrap}input{accent-color:#148254}
+#viewport{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;background:#e8edf3;padding:8px}
+#figure{position:relative;width:100%;margin:0 auto;background:white;box-shadow:0 1px 5px #0002}
+canvas{display:block;width:100%;height:auto}#seam{position:absolute;left:0;right:0;border-top:2px dashed #148254;pointer-events:none;display:none}
+#seam span{position:absolute;right:0;top:0;color:white;background:#148254;padding:1px 4px;font-size:10px}
+#empty{padding:24px 10px;text-align:center;color:#778195}
+footer{padding:6px 9px;border-top:1px solid #dce1e8;font-size:11px;color:#647084}#size{font-variant-numeric:tabular-nums;margin-bottom:2px}
+</style>
+</head>
+<body>
+<header><div id="drag" title="拖动预览窗"><span class="dot"></span><strong>已截预览</strong></div><button id="hide" aria-label="收起预览" title="收起预览"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button></header>
+<div id="status" role="status">正在读取第一屏…</div>
+<div class="actions"><button id="undo" disabled title="撤回上一段后，向上滚回接缝再继续">撤回上一段</button><button id="zoom">放大</button><label><input id="follow" type="checkbox" checked>跟随末尾</label></div>
+<div id="viewport"><div id="empty">第一屏会显示在这里</div><div id="figure"><canvas id="image" width="0" height="0" aria-label="已拼接的长截图"></canvas><div id="seam"><span>新接缝</span></div></div></div>
+<footer><div id="size">尚未取得画面</div><div>没接上时往上滚一点，再向下接。接错可撤回上一段。</div></footer>
+<script>
+const { invoke } = window.__TAURI__.core;
+const byId = id => document.getElementById(id);
+const canvas = byId('image');
+const viewport = byId('viewport');
+let requestId, revision = 0, epoch = 0, refreshing = false, busy = false, enlarged = false;
+async function refresh() {
+  if (refreshing || busy) return;
+  refreshing = true;
+  try {
+    const r = await invoke('cmd_capture_scroll_status');
+    if (!r.ok || !r.data) throw new Error(r.err || '读取进度失败');
+    const s = r.data;
+    if (requestId !== s.request_id) { requestId = s.request_id; revision = 0; epoch = 0; canvas.width = 0; canvas.height = 0; }
+    const warning = s.hint.includes('没接上') || s.hint.includes('撤回') || s.hint.includes('失败') || s.hint.includes('暂停') || s.hint.includes('上限');
+    byId('status').classList.toggle('warning', warning);
+    byId('status').textContent = s.stopping ? (s.hint || '正在收下最后一屏…') : s.hint || (s.frames <= 1 ? '第一屏已截到，向下滚动即可继续' : '已接上，检查后点工具条上的复制即可粘贴');
+    byId('undo').disabled = !s.can_undo || s.stopping;
+    byId('size').textContent = `已接 ${s.frames} 帧 · 高 ${s.height} px`;
+    if (revision !== s.preview_revision) {
+      const update = await invoke('cmd_capture_scroll_preview', { requestId, revision, epoch, height: canvas.height });
+      if (!update.ok) throw new Error(update.err || '预览更新失败');
+      const p = update.data;
+      if (p && p.request_id === requestId) {
+        const reset = p.offset === 0 || p.epoch !== epoch || canvas.width !== p.image.w;
+        if (reset) { canvas.width = p.image.w; canvas.height = p.total_height; }
+        else if (canvas.height !== p.total_height) {
+          const previous = document.createElement('canvas'); previous.width = canvas.width; previous.height = canvas.height;
+          previous.getContext('2d').drawImage(canvas, 0, 0);
+          canvas.height = p.total_height; canvas.getContext('2d').drawImage(previous, 0, 0);
+        }
+        if (p.image.h > 0) {
+          const bytes = atob(p.image.rgb_base64), pixels = new ImageData(p.image.w, p.image.h);
+          for (let i = 0, j = 0; i < bytes.length; i += 3, j += 4) {
+            pixels.data[j] = bytes.charCodeAt(i); pixels.data[j+1] = bytes.charCodeAt(i+1);
+            pixels.data[j+2] = bytes.charCodeAt(i+2); pixels.data[j+3] = 255;
+          }
+          canvas.getContext('2d').putImageData(pixels, 0, p.offset);
+        }
+        byId('empty').hidden = true;
+        byId('figure').style.width = enlarged ? `${Math.max(viewport.clientWidth - 16, canvas.width)}px` : '100%';
+        byId('seam').style.display = p.seam > 0 ? 'block' : 'none';
+        byId('seam').style.top = `${p.seam * canvas.width / p.source_width / canvas.height * 100}%`;
+        byId('size').textContent = `${p.source_width} × ${p.source_height} px · 已接 ${s.frames} 帧`;
+        revision = p.revision; epoch = p.epoch;
+        if (byId('follow').checked) viewport.scrollTop = viewport.scrollHeight;
+      }
+    }
+  } catch (e) { byId('status').textContent = `预览暂未更新：${e}`; byId('status').classList.add('warning'); }
+  finally { refreshing = false; }
+}
+async function act(action) {
+  if (busy || requestId === undefined) return;
+  busy = true;
+  try {
+    const r = await invoke('cmd_capture_scroll_control', { requestId, action });
+    if (!r.ok) throw new Error(r.err || '操作失败');
+    if (action === 'undo') { byId('follow').checked = true; byId('status').textContent = '正在撤回上一段…'; }
+  } catch (e) { byId('status').textContent = String(e); }
+  finally { busy = false; }
+}
+byId('undo').onclick = () => void act('undo');
+byId('hide').onclick = () => void act('preview');
+byId('zoom').onclick = () => {
+  enlarged = !enlarged; byId('zoom').textContent = enlarged ? '适应宽度' : '放大';
+  byId('figure').style.width = enlarged ? `${Math.max(viewport.clientWidth - 16, canvas.width)}px` : '100%';
+  if (byId('follow').checked) viewport.scrollTop = viewport.scrollHeight;
+};
+byId('follow').onchange = () => { if (byId('follow').checked) viewport.scrollTop = viewport.scrollHeight; };
+viewport.addEventListener('wheel', () => { byId('follow').checked = false; }, {passive:true});
+byId('drag').onpointerdown = e => { if (e.button === 0) void window.__TAURI__.window.getCurrentWindow().startDragging().catch(() => {}); };
+window.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); void act('cancel'); } });
+void refresh(); const timer = setInterval(() => void refresh(), 120);
+window.addEventListener('pagehide', () => clearInterval(timer));
+</script>
+</body>
+</html>

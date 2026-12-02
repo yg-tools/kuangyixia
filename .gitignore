@@ -1,0 +1,25 @@
+# 依赖与构建产物
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+algo/__pycache__/
+algo/out/
+
+# 临时排查脚本（非产品代码）
+algo/_diag.py
+
+# 杂项
+*.pyc
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
+.cursor/
+/target/
+截图/
+release-evidence/
+
+# 图标尺寸检查用的临时图
+scripts/_iconsizes/

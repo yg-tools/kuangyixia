@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>KYX · 识别文字</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #fcfcfd; color: #293346;
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+  #app { height: 100%; display: flex; flex-direction: column; border: 1px solid #cfd7e3; }
+  header { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px;
+    cursor: move; user-select: none; border-bottom: 1px solid #e8ebef; flex-shrink: 0; }
+  header strong { flex: 1; font-size: 13px; font-weight: 600; }
+  #text { flex: 1; width: 100%; margin: 0; padding: 12px; border: 0; resize: none; outline: none;
+    background: transparent; color: #293346; font: 14px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; }
+  footer { display: flex; align-items: center; gap: 8px; padding: 8px; border-top: 1px solid #e8ebef; flex-shrink: 0; }
+  #hint { flex: 1; min-width: 0; font-size: 12px; color: #7b8794; }
+  #hint.ok { color: #148254; }
+  button { font: inherit; cursor: pointer; }
+  button:focus-visible { outline: 2px solid #2494ff; outline-offset: 1px; }
+  #copy { border: 0; border-radius: 6px; padding: 6px 12px; background: #e3f4e9; color: #148254; font-size: 13px; font-weight: 600; }
+  #copy:hover { background: #d3eedd; }
+  #close { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #364152; }
+  #close:hover { background: #e9edf3; }
+  svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header id="drag">
+    <strong>识别文字</strong>
+    <button id="close" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+  </header>
+  <textarea id="text" spellcheck="false" aria-label="识别结果"></textarea>
+  <footer>
+    <span id="hint">选中后 Ctrl+C 只复制选中的</span>
+    <button id="copy" type="button">复制全部</button>
+  </footer>
+</div>
+<script>
+let loadVersion = 0;
+const text = document.getElementById('text');
+const hint = document.getElementById('hint');
+const say = (message, ok) => { hint.textContent = message; hint.className = ok ? 'ok' : ''; };
+
+async function load() {
+  const version = ++loadVersion;
+  try {
+    const r = await window.__TAURI__.core.invoke('cmd_ocr_get');
+    if (version !== loadVersion) return;
+    if (r.ok && typeof r.data === 'string') {
+      text.value = r.data;
+      text.setSelectionRange(0, 0);
+      text.scrollTop = 0;
+      say('选中后 Ctrl+C 只复制选中的', false);
+      if (document.hasFocus()) text.focus();
+    } else {
+      say(r.err || '没有识别文字', false);
+    }
+  } catch (e) { say('读取失败：' + e, false); }
+}
+
+const closeWin = () => window.__TAURI__.window.getCurrentWindow().close().catch(e => say('关闭失败：' + e, false));
+document.getElementById('close').onclick = closeWin;
+window.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isComposing) closeWin(); });
+document.getElementById('drag').addEventListener('pointerdown', e => {
+  if (e.target.closest('button')) return;
+  window.__TAURI__.window.getCurrentWindow().startDragging().catch(() => {});
+});
+text.addEventListener('input', () => say('选中后 Ctrl+C 只复制选中的', false));
+document.getElementById('copy').onclick = async () => {
+  try {
+    const r = await window.__TAURI__.core.invoke('cmd_ocr_copy', { text: text.value });
+    say(r.ok ? '已复制' : (r.err || '复制失败'), !!r.ok);
+  } catch (e) { say('复制失败：' + e, false); }
+};
+
+window.__TAURI__.event.listen('kxy://ocr-update', load)
+  .then(() => load()).catch(e => say('监听失败：' + e, false));
+</script>
+</body>
+</html>

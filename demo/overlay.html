@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>KYX · 交互原型（无需安装，直接双击打开）</title>
+<style>
+  * { box-sizing: border-box; }
+  html,body { margin:0; height:100%; overflow:hidden; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background:#0d1119; color:#e8edf6; user-select:none;
+  }
+  #wrap { height:100%; display:flex; flex-direction:column; }
+  #stage { flex:1; min-height:0; display:grid; place-items:center; padding:12px; }
+  #cv { max-width:100%; max-height:100%; cursor:crosshair; box-shadow:0 12px 50px #000a; border-radius:4px; }
+  #bar {
+    display:flex; align-items:center; gap:4px; flex-wrap:wrap;
+    margin:0 12px 12px; padding:8px 12px; border-radius:12px;
+    background:#141a26f2; border:1px solid #ffffff1a; box-shadow:0 8px 30px #0007;
+  }
+  .tool { position:relative; width:40px; height:38px; border:0; border-radius:8px;
+    background:transparent; color:#cfd8e8; font-size:19px; cursor:pointer; }
+  .tool:hover { background:#ffffff14; }
+  .tool.on { background:#ff5a3c; color:#fff; }
+  .tool i { position:absolute; right:3px; bottom:1px; font-size:9px; opacity:.55; font-style:normal; }
+  .sep { width:1px; height:24px; background:#ffffff26; margin:0 6px; }
+  .sw { width:18px; height:18px; border-radius:50%; border:2px solid transparent; cursor:pointer; }
+  .sw.on { border-color:#fff; box-shadow:0 0 0 2px #ff5a3c; }
+  .act { border:0; border-radius:8px; padding:8px 11px; font-size:13px; cursor:pointer;
+    background:#ffffff12; color:#dbe3f0; }
+  .act:hover { background:#ffffff24; }
+  .act.p { background:#ff5a3c; color:#fff; font-weight:600; }
+  .act.roll { background:#ffd400; color:#10141c; font-weight:600; }
+  .act.d { color:#ff8a7a; }
+  #status { margin-left:auto; font-size:12px; color:#8b99b0; }
+  #tip { position:fixed; top:10px; left:12px; font-size:12px; color:#7d8ba3; }
+</style>
+</head>
+<body>
+<div id="tip">KYX · 交互原型　|　F1 新图 / F2 滚动演示 / Enter 复制 / Esc 清空 / Ctrl+Z 撤销</div>
+<div id="wrap">
+  <div id="stage"><canvas id="cv"></canvas></div>
+  <div id="bar">
+    <div id="tools"></div>
+    <div class="sep"></div>
+    <div id="swatches"></div>
+    <div class="sep"></div>
+    <button class="act" id="undo">↶ 撤销</button>
+    <button class="act" id="roll">⇣ 滚动截图</button>
+    <button class="act p" id="copy">✓ 复制</button>
+    <button class="act" id="save">💾 保存</button>
+    <button class="act d" id="clear">✕</button>
+    <span id="status">拖拽框选 · 试试工具栏</span>
+  </div>
+</div>
+
+<script>
+// ---------------------------------------------------------------- 工具定义（与 src/overlay/tools.ts 同源，8 个）
+const TOOLS = [
+  {id:"rect",  label:"矩形",   key:"r", ico:"▭"},
+  {id:"ellipse",label:"椭圆",  key:"o", ico:"◯"},
+  {id:"arrow", label:"箭头",   key:"a", ico:"↗"},
+  {id:"pen",   label:"画笔",   key:"p", ico:"✎"},
+  {id:"text",  label:"文字",   key:"t", ico:"T"},
+  {id:"mosaic",label:"马赛克", key:"m", ico:"▦"},
+  {id:"number",label:"序号",   key:"n", ico:"①"},
+  {id:"highlight",label:"高亮",key:"h", ico:"▰"},
+];
+const SW = ["#ff5a3c","#ffd400","#2ecc71","#3498db","#ffffff","#10141c"];
+const ACCENT = SW[0];
+
+let tool="rect", color=ACCENT, shapes=[], draft=null, numbers=0;
+let bg=null, cv=document.getElementById("cv"), ctx=cv.getContext("2d");
+let rolling=false, rollTimer=null, rollStep=0;
+
+// ---------------------------------------------------------------- 占位截图（模拟真实抓屏结果）
+function makePage(w,h,seed){
+  const c=document.createElement("canvas"); c.width=w; c.height=h;
+  const g=c.getContext("2d");
+  const grd=g.createLinearGradient(0,0,w,h);
+  grd.addColorStop(0,"#1b2436"); grd.addColorStop(1,"#2d3a55");
+  g.fillStyle=grd; g.fillRect(0,0,w,h);
+  let s=seed; const rnd=()=>{s=(s*1664525+1013904223)>>>0; return s/4294967296;};
+  g.fillStyle="#ffffff0f";
+  for(let i=0;i<18;i++) g.fillRect(50, 46+i*30, 60+rnd()*760, 16);
+  g.fillStyle="#ff5a3c"; g.fillRect(50,30,140,8);
+  g.fillStyle="#e8edf6"; g.font="bold 26px system-ui";
+  g.fillText("框一下 · 占位内容（可滚动区域演示）",50,h-40);
+  for(let i=0;i<6;i++){
+    g.fillStyle=`hsl(${(i*57+seed)%360} 70% 60%)`;
+    g.fillRect(50+i*150, h/2-40, 110, 80);
+  }
+  return c;
+}
+function setBackground(canvas){
+  bg=canvas; cv.width=canvas.width; cv.height=canvas.height; redraw();
+}
+
+// ---------------------------------------------------------------- 绘制
+function drawShape(s){
+  ctx.save(); ctx.strokeStyle=s.color; ctx.fillStyle=s.color;
+  ctx.lineWidth=s.width; ctx.lineCap="round"; ctx.lineJoin="round";
+  const {x,y,x2,y2}=s;
+  switch(s.tool){
+    case "rect": ctx.strokeRect(x,y,x2-x,y2-y); break;
+    case "ellipse":
+      ctx.beginPath(); ctx.ellipse((x+x2)/2,(y+y2)/2,Math.abs(x2-x)/2,Math.abs(y2-y)/2,0,0,7); ctx.stroke(); break;
+    case "arrow": {
+      const a=Math.atan2(y2-y,x2-x);
+      ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x2,y2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x2,y2);
+      ctx.lineTo(x2-12*Math.cos(a-.4), y2-12*Math.sin(a-.4));
+      ctx.lineTo(x2-12*Math.cos(a+.4), y2-12*Math.sin(a+.4));
+      ctx.closePath(); ctx.fill(); break;
+    }
+    case "pen":
+      if(s.points?.length>1){ ctx.beginPath(); ctx.moveTo(...s.points[0]);
+        for(const p of s.points.slice(1)) ctx.lineTo(...p); ctx.stroke(); } break;
+    case "text":
+      ctx.font=`bold ${Math.max(16,s.width*6)}px system-ui`; ctx.fillText(s.text||"文字",x,y); break;
+    case "mosaic": {
+      const x0=Math.min(x,x2),y0=Math.min(y,y2),w=Math.abs(x2-x),h=Math.abs(y2-y);
+      ctx.globalAlpha=.35;
+      for(let gy=y0;gy<y0+h;gy+=8) for(let gx=x0;gx<x0+w;gx+=8) ctx.fillRect(gx,gy,8,8);
+      break;
+    }
+    case "number":
+      ctx.beginPath(); ctx.arc(x,y,14,0,7); ctx.fill();
+      ctx.fillStyle="#fff"; ctx.font="bold 15px system-ui";
+      ctx.textAlign="center"; ctx.textBaseline="middle"; ctx.fillText(s.text||"1",x,y+1); break;
+    case "highlight":
+      ctx.globalAlpha=.35; ctx.lineWidth=s.width*5;
+      ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x2,y2); ctx.stroke(); break;
+  }
+  ctx.restore();
+}
+function redraw(){
+  ctx.clearRect(0,0,cv.width,cv.height);
+  if(bg) ctx.drawImage(bg,0,0);
+  for(const s of shapes) drawShape(s);
+  if(draft) drawShape(draft);
+}
+function status(t){ document.getElementById("status").textContent=t; }
+
+// ---------------------------------------------------------------- 交互
+function pos(e){
+  const r=cv.getBoundingClientRect();
+  return { x:(e.clientX-r.left)*(cv.width/r.width), y:(e.clientY-r.top)*(cv.height/r.height) };
+}
+cv.addEventListener("pointerdown", e=>{
+  const {x,y}=pos(e); cv.setPointerCapture(e.pointerId);
+  const s={tool,x,y,x2:x,y2:y,color,width:3};
+  if(tool==="pen") s.points=[[x,y]];
+  if(tool==="number"){ numbers++; s.text=String(numbers); }
+  if(tool==="text"){ const t=prompt("输入文字","文字"); if(t){s.text=t; shapes.push(s); redraw();} return; }
+  draft=s;
+});
+cv.addEventListener("pointermove", e=>{
+  if(!draft) return;
+  const {x,y}=pos(e);
+  draft={...draft,x2:x,y2:y,
+    points: draft.tool==="pen" ? [...(draft.points||[]),[x,y]] : draft.points};
+  redraw();
+});
+cv.addEventListener("pointerup", ()=>{ if(draft){shapes.push(draft);draft=null;redraw();} });
+
+// ---------------------------------------------------------------- 工具栏
+const toolsEl=document.getElementById("tools");
+TOOLS.forEach(t=>{
+  const b=document.createElement("button");
+  b.className="tool"+(t.id===tool?" on":""); b.title=`${t.label} (${t.key.toUpperCase()})`;
+  b.innerHTML=`${t.ico}<i>${t.key.toUpperCase()}</i>`;
+  b.onclick=()=>{ tool=t.id; [...toolsEl.children].forEach(c=>c.classList.remove("on")); b.classList.add("on"); };
+  toolsEl.appendChild(b);
+});
+const swEl=document.getElementById("swatches");
+SW.forEach(c=>{
+  const b=document.createElement("button");
+  b.className="sw"+(c===color?" on":""); b.style.background=c; b.title=c;
+  b.onclick=()=>{color=c; [...swEl.children].forEach(x=>x.classList.remove("on")); b.classList.add("on");};
+  swEl.appendChild(b);
+});
+document.getElementById("undo").onclick=()=>{shapes.pop();redraw();};
+document.getElementById("clear").onclick=()=>{shapes=[];draft=null;numbers=0;redraw();status("已清空");};
+document.getElementById("copy").onclick=async()=>{
+  const url=cv.toDataURL("image/png");
+  try{ await navigator.clipboard.write([new ClipboardItem({"image/png":await (await fetch(url)).blob()})]);
+       status("已复制图片到剪贴板 ✓"); }catch{ status("已生成 PNG（浏览器限制了剪贴板，可用保存）"); }
+};
+document.getElementById("save").onclick=()=>{
+  const a=document.createElement("a"); a.href=cv.toDataURL("image/png");
+  a.download=`KYX_${Date.now()}.png`; a.click(); status("已保存 ✓");
+};
+
+// ---------------------------------------------------------------- 滚动长截图演示
+// 用「不断把背景上移、底部补新内容」模拟页面滚动，直观呈现 F2 循环与结束态；
+// 真实位移测量与拼接由 Rust core 完成（已 14/14 用例验证）。
+document.getElementById("roll").onclick=()=>{
+  const btn=document.getElementById("roll");
+  if(rolling){
+    rolling=false; clearInterval(rollTimer);
+    btn.classList.remove("roll"); btn.textContent="⇣ 滚动截图";
+    status(`滚动结束：共 ${rollStep} 帧 → 交给 core 拼接成一张长图`);
+    return;
+  }
+  rolling=true; rollStep=0;
+  btn.classList.add("roll"); btn.textContent="■ 结束滚动";
+  status("滚动中：画面持续下移，锚带测位移…（再点按钮 / Esc 结束）");
+  rollTimer=setInterval(()=>{
+    rollStep++;
+    const old=bg||makePage(960,600,7);
+    const c=document.createElement("canvas"); c.width=old.width; c.height=old.height;
+    const g=c.getContext("2d");
+    const step=37;                       // 模拟一次滚轮的真实位移（非累加值）
+    g.drawImage(old,0,-step);
+    g.fillStyle="#1f2a40"; g.fillRect(0,old.height-step,old.width,step);
+    g.fillStyle="#8b99b0"; g.font="14px system-ui";
+    g.fillText(`— 新增内容 第 ${rollStep} 屏 · 位移 ${step}px —`,50,old.height-step/2+5);
+    setBackground(c);
+    status(`滚动中：第 ${rollStep} 帧 · 测得位移 ${step}px · 残差 0.0`);
+  },420);
+};
+
+// ---------------------------------------------------------------- 键盘
+window.addEventListener("keydown",e=>{
+  const k=e.key.toLowerCase();
+  if(e.key==="Enter") document.getElementById("copy").click();
+  else if(e.key==="Escape"){ if(rolling) document.getElementById("roll").click();
+    else {shapes=[];draft=null;redraw();status("已取消");} }
+  else if((e.ctrlKey||e.metaKey)&&k==="z") document.getElementById("undo").click();
+  else if((e.ctrlKey||e.metaKey)&&k==="s"){e.preventDefault();document.getElementById("save").click();}
+  else if(e.key==="F1"){e.preventDefault();setBackground(makePage(960,600,Math.floor(Math.random()*9999)));status("F1 · 新截图");}
+  else if(e.key==="F2"){e.preventDefault();document.getElementById("roll").click();}
+  else { const t=TOOLS.find(x=>x.key===k); if(t) toolsEl.children[TOOLS.indexOf(t)].click(); }
+});
+
+// 启动
+setBackground(makePage(960,600,2026));
+</script>
+</body>
+</html>
