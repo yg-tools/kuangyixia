@@ -365,7 +365,10 @@ mod tests {
         assert!(validate_save_dir(&file.to_string_lossy()).is_err());
 
         let ready = prepare_save_dir(&format!("  \"{}\"  ", nested.to_string_lossy())).unwrap();
-        assert_eq!(ready, nested);
+        assert_eq!(
+            std::fs::canonicalize(&ready).unwrap(),
+            std::fs::canonicalize(&nested).unwrap()
+        );
         assert!(nested.is_dir());
         let _ = std::fs::remove_dir_all(&base);
     }
