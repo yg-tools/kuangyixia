@@ -7,6 +7,8 @@
 **轻量、顺手、完全本地运行的 Windows 截图工具**  
 把「截 → 标 → 贴」极简交互、自研滚动长截图、多贴图与离线文字识别合进一个约 1.6 MB 的原生程序。
 
+**简体中文** | [English](README.en.md)
+
 [![Latest Release](https://img.shields.io/github/v/release/yg-tools/kuangyixia?label=Release&color=2563eb)](https://github.com/yg-tools/kuangyixia/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078d4)](https://github.com/yg-tools/kuangyixia/releases/latest)
 [![Installer](https://img.shields.io/badge/Installer-~1.6%20MB-16a34a)](https://github.com/yg-tools/kuangyixia/releases/latest)
